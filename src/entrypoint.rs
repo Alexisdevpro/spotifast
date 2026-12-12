@@ -31,6 +31,10 @@ struct Cli {
     #[arg(long)]
     start_hidden: bool,
 
+    /// Open the personal music folder view on startup.
+    #[arg(long)]
+    local_music: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -574,6 +578,8 @@ pub(crate) fn run() -> eframe::Result<()> {
     let link_given = link.is_some();
     if let Some(uri) = link {
         app.open_link(uri);
+    } else if cli.local_music {
+        app.open(spotifast::model::Page::LocalMusic);
     }
     #[cfg(feature = "demo")]
     if demo {

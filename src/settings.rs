@@ -291,6 +291,7 @@ pub struct Settings {
     /// The folder, searched with its subfolders, that a playlist's
     /// `spotify:local:` songs play from; `None` plays none.
     pub local_files_folder: Option<String>,
+    pub personal_folders: Vec<String>,
     pub theme: ThemeChoice,
     /// The interface language; older files without it follow the system.
     pub language: LanguageChoice,
@@ -513,6 +514,10 @@ impl Default for Settings {
             gapless: true,
             audio_device: None,
             local_files_folder: None,
+            personal_folders: directories::UserDirs::new()
+                .and_then(|d| d.download_dir().map(|p| p.to_string_lossy().into_owned()))
+                .into_iter()
+                .collect(),
             audio_buffer_ms: default_buffer_ms(),
             audio_cache: true,
             audio_cache_mb: 1024,

@@ -14,6 +14,7 @@ mod line;
 pub mod login;
 mod lyrics;
 pub mod new_releases;
+mod personal;
 pub mod player_bar;
 mod prerelease;
 pub mod queue;
@@ -349,7 +350,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             topbar::show(app, ui);
             // One banner at a time: a song that will not play matters more
             // than a slow app, which waits its turn.
-            if app.dialog.is_none() && page != Page::Settings {
+            if app.dialog.is_none() && !matches!(page, Page::Settings | Page::LocalMusic) {
                 if app.soloist_waiting() {
                     soloist::banner(app, ui);
                 } else if app.audio_key_banner {
@@ -379,6 +380,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             match page {
+                                Page::LocalMusic => personal::show(app, ui),
                                 Page::Home => home::show(app, ui),
                                 Page::TopSongs => collection::top_songs(app, ui),
                                 Page::NewReleases => new_releases::page(app, ui),

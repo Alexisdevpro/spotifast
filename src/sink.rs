@@ -619,6 +619,42 @@ impl Output {
     }
 }
 
+/// Dedicated output for personal music, independent of Spotify Connect.
+pub(crate) struct FileOutput {
+    output: Output,
+    _control: Arc<AudioControl>,
+}
+
+impl FileOutput {
+    pub fn open(
+        path: &std::path::Path,
+        preferred: Option<&str>,
+        buffer: u32,
+        volume: u8,
+    ) -> Result<Self, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let source = rodio::Decoder::try_from(file).map_err(|e| e.to_string())?;
+        let control = AudioControl::new(buffer);
+        let mut output =
+            open_output(preferred, buffer, &control).map_err(|_| NO_DEVICE.to_string())?;
+        output.volume.store(1.0f32.to_bits(), Ordering::Relaxed);
+        output.sink.set_volume((f32::from(volume) / 100.).powi(2));
+        output.sink.append(source);
+        output.device.resume();
+        Ok(Self {
+            output,
+            _control: control,
+        })
+    }
+
+    pub fn sink(&self) -> &rodio::Sink {
+        &self.output.sink
+    }
+    pub fn failed(&self) -> bool {
+        self.output.failed()
+    }
+}
+
 /// The converter from Spotify's rate to `sample_rate`, when they differ.
 fn converter_to(sample_rate: u32) -> Option<Resampler> {
     let resampler = Resampler::new(SAMPLE_RATE, sample_rate, NUM_CHANNELS as usize);

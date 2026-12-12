@@ -175,8 +175,8 @@ symphonia = { version = "0.5", default-features = false, features = ["mp3", "fla
 # Local playback's audio sink is this crate's own (src/sink.rs): librespot's
 # rodio backend unwraps the device open on the player thread, and a release
 # build aborts on panic, so it is left out. rodio supplies the mixer and the
-# queue only; fastframe-audio below owns the device stream.
-rodio = { version = "0.21", default-features = false }
+# queue and decodes personal files. fastframe-audio owns the device stream.
+rodio = { version = "0.21", default-features = false, features = ["mp3", "flac", "mp4", "wav", "vorbis", "symphonia-alac"] }
 # `socks` is SOCKS5 proxy support for the Web API, artwork, lyrics, and
 # update checks. HTTP proxies work without it. `system-proxy` reads the OS
 # proxy on macOS and Windows when the mode is System; Linux uses environment
