@@ -182,7 +182,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::SetLyricsFullscreen(true));
                 }
-                let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
+                let loaded = matches!(app.display_lyrics(), Loadable::Loaded(Some(_)));
                 if loaded
                     && !app.lyrics_following
                     && theme::pill_button(
@@ -212,7 +212,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
 
 fn contents(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let Some(now) = app.now_playing() else {
+    let Some(now) = app.display_now_playing() else {
         widgets::empty_state(
             ui,
             &palette,
@@ -222,7 +222,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         );
         return;
     };
-    let lyrics = match &app.lyrics {
+    let lyrics = match app.display_lyrics() {
         Loadable::NotLoaded | Loadable::Loading => {
             if !app.network_reachable {
                 widgets::empty_state(
@@ -432,7 +432,7 @@ pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::ToggleLyricsMilkdrop);
             }
             let top = theme::titlebar_inset(ui.ctx()) + 24.0;
-            if app.now_playing().is_some() && rect.width() >= COVER_BESIDE_MIN_WIDTH {
+            if app.display_now_playing().is_some() && rect.width() >= COVER_BESIDE_MIN_WIDTH {
                 with_cover(app, ui, rect, top);
                 return;
             }
@@ -474,7 +474,8 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
     // The cover moves aside only for words to read. While they load it
     // stays in the middle, so a song that turns out to have none never
     // moves at all.
-    let words = matches!(&app.lyrics, Loadable::Loaded(Some(lyrics)) if !lyrics.instrumental);
+    let words =
+        matches!(app.display_lyrics(), Loadable::Loaded(Some(lyrics)) if !lyrics.instrumental);
     // The queue docks right while its flag is on, in both arrangements.
     // Without it the room below is untouched, preserving the stock layout.
     let gap = 64.0;
@@ -553,7 +554,7 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
         big_cover(app, ui, column, Align::Center);
         // Why there are no words, quietly, under the song, or that they
         // are still being fetched.
-        let (heading, detail) = match &app.lyrics {
+        let (heading, detail) = match app.display_lyrics() {
             Loadable::Loaded(Some(_)) => (
                 gettext(app.locale, "Instrumental"),
                 gettext(app.locale, "No timed lyrics for this track."),
@@ -583,7 +584,7 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
             theme::semibold(13.0),
             Color32::from_gray(200),
         );
-        if matches!(app.lyrics, Loadable::Failed(_)) {
+        if matches!(app.display_lyrics(), Loadable::Failed(_)) {
             let retry = Rect::from_center_size(
                 pos2(column.center().x, heading.bottom() + 24.0),
                 vec2(column.width(), 32.0),
@@ -612,7 +613,7 @@ fn with_cover(app: &mut App, ui: &mut egui::Ui, rect: Rect, top: f32) {
 /// The playing song's cover filling the top of `column`, with its title and
 /// artists beneath, aligned to its left edge or centred.
 fn big_cover(app: &mut App, ui: &mut egui::Ui, column: Rect, align: Align) {
-    let Some(now) = app.now_playing() else {
+    let Some(now) = app.display_now_playing() else {
         return;
     };
     let side = column.width();
@@ -714,7 +715,7 @@ fn milkdrop_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect) -> bool {
     ui.painter()
         .with_clip_rect(rect)
         .image(texture, rect, UV, tint);
-    if app.now_playing().is_some_and(|now| now.playing) {
+    if app.display_now_playing().is_some_and(|now| now.playing) {
         theme::visualiser_frame(&ctx, Some(app.milkdrop_pane_fps()));
     }
     true
@@ -737,7 +738,7 @@ pub fn immersive(app: &mut App, ui: &mut egui::Ui) -> bool {
         Picture::Waiting => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
         Picture::None => app.actions.push(Action::LeaveImmersive),
     }
-    if app.now_playing().is_some_and(|now| now.playing) {
+    if app.display_now_playing().is_some_and(|now| now.playing) {
         theme::visualiser_frame(&ctx, Some(app.milkdrop_pane_fps()));
     }
     let moved = ctx.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
@@ -789,7 +790,7 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         return;
     }
     let art = app
-        .now_playing()
+        .display_now_playing()
         .and_then(|now| preferred_backdrop_art(now.art_small, now.art_url));
     let painter = ui.painter().with_clip_rect(rect);
     let image = app
@@ -893,7 +894,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             {
                 app.actions.push(Action::SetLyricsFullscreen(false));
             }
-            let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
+            let loaded = matches!(app.display_lyrics(), Loadable::Loaded(Some(_)));
             if loaded
                 && !app.lyrics_following
                 && theme::pill_button(
@@ -911,7 +912,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn track_heading(app: &mut App, ui: &mut egui::Ui) {
-    if let Some(now) = app.now_playing() {
+    if let Some(now) = app.display_now_playing() {
         ui.horizontal(|ui| {
             let size = 52.0;
             let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
@@ -950,7 +951,7 @@ fn track_heading(app: &mut App, ui: &mut egui::Ui) {
 
 fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
-    let Some(now) = app.now_playing() else {
+    let Some(now) = app.display_now_playing() else {
         widgets::empty_state(
             ui,
             &palette,
@@ -960,7 +961,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         );
         return;
     };
-    let lyrics = match &app.lyrics {
+    let lyrics = match app.display_lyrics() {
         Loadable::NotLoaded | Loadable::Loading => {
             widgets::loading_row(ui, &palette, app.locale);
             return;

@@ -619,6 +619,45 @@ impl Output {
     }
 }
 
+/// Feed the same pre-volume stereo samples to the native visualizer.
+struct LocalSamples<S> {
+    inner: S,
+    tap: Arc<crate::vis::AudioTap>,
+    samples: [f64; 1024],
+    used: usize,
+}
+impl<S: Source> Iterator for LocalSamples<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        let sample = self.inner.next()?;
+        self.samples[self.used] = f64::from(sample);
+        self.used += 1;
+        if self.used == self.samples.len() {
+            self.tap.push(&self.samples, 1.);
+            self.used = 0;
+        }
+        Some(sample)
+    }
+}
+impl<S: Source> Source for LocalSamples<S> {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.used = 0;
+        self.inner.try_seek(pos)
+    }
+}
+
 /// Dedicated output for personal music, independent of Spotify Connect.
 pub(crate) struct FileOutput {
     output: Output,
@@ -631,6 +670,7 @@ impl FileOutput {
         preferred: Option<&str>,
         buffer: u32,
         volume: u8,
+        tap: Option<Arc<crate::vis::AudioTap>>,
     ) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let source = rodio::Decoder::try_from(file).map_err(|e| e.to_string())?;
@@ -639,7 +679,17 @@ impl FileOutput {
             open_output(preferred, buffer, &control).map_err(|_| NO_DEVICE.to_string())?;
         output.volume.store(1.0f32.to_bits(), Ordering::Relaxed);
         output.sink.set_volume((f32::from(volume) / 100.).powi(2));
-        output.sink.append(source);
+        if let Some(tap) = tap {
+            let inner = rodio::source::UniformSourceIterator::new(source, 2, 44100);
+            output.sink.append(LocalSamples {
+                inner,
+                tap,
+                samples: [0.; 1024],
+                used: 0,
+            });
+        } else {
+            output.sink.append(source);
+        }
         output.device.resume();
         Ok(Self {
             output,

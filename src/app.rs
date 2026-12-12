@@ -1042,7 +1042,7 @@ const RECENTS_PAGE: u32 = 50;
 /// Who the desktop's media controls belong to. Links to Spotify, as
 /// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 fn media_app() -> fastframe_now_playing::App {
-    let mut app = fastframe_now_playing::App::new("spotifast", "Spotifast");
+    let mut app = fastframe_now_playing::App::new("sonora", "Sonora");
     app.uri_schemes = vec!["spotify".into(), "https".into(), "http".into()];
     app
 }
@@ -1195,12 +1195,12 @@ fn tray_config() -> fastframe_tray::Config {
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
         id: "spotifast",
-        title: "Spotifast".into(),
+        title: "Sonora".into(),
         icon: util::app_icon_rgba,
         template_icon: Some(util::tray_template_rgba),
         themed_icon: true,
         menu: vec![
-            MenuItem::action(TRAY_SHOW, "Show or hide Spotifast"),
+            MenuItem::action(TRAY_SHOW, "Show or hide Sonora"),
             MenuItem::action(TRAY_MAIN_WINDOW, "Open main window"),
             MenuItem::Separator,
             MenuItem::action(TRAY_PLAY_PAUSE, play_pause_label(false)),
@@ -2482,6 +2482,55 @@ impl App {
         }))
     }
 
+    /// Presentation only. Spotify commands keep their own playback state.
+    pub fn display_now_playing(&self) -> Option<NowPlaying> {
+        let Some(song) = &self.personal.current else {
+            return self.now_playing();
+        };
+        Some(NowPlaying {
+            local: true,
+            device_name: None,
+            device_kind: None,
+            uri: song.media_id(),
+            id: None,
+            title: song.title.clone(),
+            artists: vec![],
+            subtitle: if song.artist.is_empty() {
+                if song.album.is_empty() {
+                    crate::ui::personal::title(self.locale).to_string()
+                } else {
+                    song.album.clone()
+                }
+            } else {
+                song.artist.clone()
+            },
+            album_name: song.album.clone(),
+            album_id: None,
+            show_id: None,
+            art_url: Some(crate::local_tags::art_url(&song.path)),
+            art_small: None,
+            duration_ms: song.ms,
+            position_ms: self.personal.position,
+            playing: !self.personal.paused,
+            loading: false,
+            shuffle: self.personal.shuffle,
+            repeat: self.personal.repeat,
+            volume_percent: self.personal.volume,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        })
+    }
+
+    pub fn display_lyrics(&self) -> &Loadable<Option<crate::lyrics::Lyrics>> {
+        if self.personal.current.is_some() {
+            &self.personal.lyrics
+        } else {
+            &self.lyrics
+        }
+    }
+
     pub fn now_playing(&self) -> Option<NowPlaying> {
         if let Some(now) = &self.frame_now {
             return Some(now.clone());
@@ -2819,7 +2868,7 @@ impl App {
         if !self.settings.accent_from_art {
             return None;
         }
-        let now = self.now_playing()?;
+        let now = self.display_now_playing()?;
         let url = now.art_small.or(now.art_url)?;
         self.accents.get(&url).copied()
     }
@@ -2829,7 +2878,7 @@ impl App {
         if !self.settings.accent_from_art {
             return None;
         }
-        let now = self.now_playing()?;
+        let now = self.display_now_playing()?;
         let url = now.art_small.or(now.art_url)?;
         self.art_palettes.get(&url).map(Vec::as_slice)
     }
@@ -4763,6 +4812,9 @@ impl App {
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
+        if self.personal.current.is_some() {
+            return;
+        }
         let Some(now) = self.now_playing() else {
             return;
         };
@@ -4811,6 +4863,7 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        let previous_song = self.personal.current.clone();
         if let Some(folder) = self.personal.poll(ctx) {
             let folders = &mut self.settings.personal_folders;
             if !folders.contains(&folder) {
@@ -4818,6 +4871,17 @@ impl App {
                 self.settings_dirty = true;
                 self.personal.scan(folders);
             }
+        }
+        if previous_song.as_ref().map(|s| &s.path)
+            != self.personal.current.as_ref().map(|s| &s.path)
+        {
+            self.lyrics_following = true;
+            self.seek_preview = None;
+        }
+        if self.settings.accent_from_art
+            && let Some(song) = &self.personal.current
+        {
+            self.tint_for(Some(&crate::local_tags::art_url(&song.path)));
         }
         self.poll_custom_themes(ctx);
         self.retry_soloist_when_due(ctx);
@@ -13301,6 +13365,30 @@ impl App {
         use crate::personal::Request;
         if self.personal.current.is_some() {
             match &action {
+                Action::Personal(Request::Favorite) => {
+                    let id = self.personal.current.as_ref().unwrap().media_id();
+                    if !self.settings.personal_favorites.remove(&id) {
+                        self.settings.personal_favorites.insert(id);
+                    }
+                    self.settings_dirty = true;
+                    return;
+                }
+                Action::ToggleShuffle | Action::SetShuffle(_) => {
+                    self.personal.shuffle = if let Action::SetShuffle(v) = action {
+                        v
+                    } else {
+                        !self.personal.shuffle
+                    };
+                    return self.personal.send(Request::Shuffle(self.personal.shuffle));
+                }
+                Action::CycleRepeat | Action::SetRepeat(_) => {
+                    self.personal.repeat = if let Action::SetRepeat(v) = action {
+                        v
+                    } else {
+                        self.personal.repeat.next()
+                    };
+                    return self.personal.send(Request::Repeat(self.personal.repeat));
+                }
                 Action::TogglePlay => return self.personal.send(Request::Toggle),
                 Action::Previous => return self.personal.send(Request::Step(-1)),
                 Action::Next => return self.personal.send(Request::Step(1)),
@@ -13443,6 +13531,9 @@ impl App {
                     {
                         self.toggle_play();
                     }
+                    self.personal.tap = Some(self.winamp.tap.clone());
+                    self.seek_preview = None;
+                    self.volume_preview = None;
                     self.personal.start(i, &self.settings);
                 }
                 Request::Stop => self.personal.stop(),
@@ -15863,10 +15954,10 @@ impl App {
 
     /// Keeps the current track in the window and taskbar title (#94).
     fn sync_window_title(&mut self, ctx: &egui::Context) {
-        let title = match self.now_playing().filter(|now| now.playing) {
-            Some(now) if now.subtitle.is_empty() => format!("{} - Spotifast", now.title),
-            Some(now) => format!("{} - {}", now.subtitle, now.title),
-            None => "Spotifast".to_string(),
+        let title = match self.display_now_playing().filter(|now| now.playing) {
+            Some(now) if now.subtitle.is_empty() => format!("{} - Sonora", now.title),
+            Some(now) => format!("{} - {} · Sonora", now.subtitle, now.title),
+            None => "Sonora".to_string(),
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

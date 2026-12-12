@@ -1,5 +1,6 @@
 //! A private, path-based library. Paths never become Spotify URIs.
-use crate::{settings::Settings, sink::FileOutput};
+use crate::{model::Loadable, player::RepeatMode, settings::Settings, sink::FileOutput};
+use rand::seq::SliceRandom;
 use std::{
     collections::HashSet,
     fs,
@@ -21,6 +22,10 @@ pub enum Request {
     Refresh,
     Start(usize),
     Toggle,
+    Favorite,
+    Jump(usize),
+    Shuffle(bool),
+    Repeat(RepeatMode),
     Step(isize),
     Seek(u32),
     Volume(u8),
@@ -169,7 +174,43 @@ fn sort(songs: &mut Songs) {
     });
 }
 
+struct Order {
+    indices: Vec<usize>,
+    slot: usize,
+    repeat: RepeatMode,
+}
+impl Order {
+    fn new(count: usize, slot: usize, repeat: RepeatMode) -> Self {
+        Self {
+            indices: (0..count).collect(),
+            slot,
+            repeat,
+        }
+    }
+    fn shuffle(&mut self, enabled: bool) {
+        let current = self.indices[self.slot];
+        self.indices.sort_unstable();
+        self.slot = current;
+        if enabled {
+            self.indices.swap(0, current);
+            self.indices[1..].shuffle(&mut rand::rng());
+            self.slot = 0;
+        }
+    }
+    fn step(&mut self, delta: isize, automatic: bool) {
+        if automatic && self.repeat == RepeatMode::Track {
+            return;
+        }
+        self.slot = if self.repeat == RepeatMode::Context {
+            (self.slot as isize + delta).rem_euclid(self.indices.len() as isize) as usize
+        } else {
+            self.slot.saturating_add_signed(delta)
+        };
+    }
+}
 enum Update {
+    Queue(Songs),
+    Track(Option<crate::lyrics::Lyrics>),
     Progress(Arc<Song>, u32, bool),
     Failed(String),
 }
@@ -177,17 +218,41 @@ struct Player {
     tx: mpsc::Sender<Request>,
     rx: mpsc::Receiver<Update>,
 }
-fn play(
+struct Playback {
     list: Songs,
-    mut i: usize,
-    mut volume: u8,
+    order: Order,
+    volume: u8,
     device: Option<String>,
     buffer: u32,
-    rx: mpsc::Receiver<Request>,
-    tx: mpsc::Sender<Update>,
-) {
-    'tracks: while let Some(song) = list.get(i) {
-        let out = match FileOutput::open(&song.path, device.as_deref(), buffer, volume) {
+    tap: Option<Arc<crate::vis::AudioTap>>,
+}
+fn play(playback: Playback, rx: mpsc::Receiver<Request>, tx: mpsc::Sender<Update>) {
+    let Playback {
+        list,
+        mut order,
+        mut volume,
+        device,
+        buffer,
+        tap,
+    } = playback;
+    let publish = |order: &Order| {
+        tx.send(Update::Queue(
+            order.indices.iter().map(|&i| list[i].clone()).collect(),
+        ))
+    };
+    if publish(&order).is_err() {
+        return;
+    }
+    'tracks: while let Some(&i) = order.indices.get(order.slot) {
+        let song = &list[i];
+        if tx
+            .send(Update::Track(crate::local_tags::lyrics(&song.path)))
+            .is_err()
+        {
+            return;
+        }
+        let out = match FileOutput::open(&song.path, device.as_deref(), buffer, volume, tap.clone())
+        {
             Ok(o) => o,
             Err(e) => {
                 let _ = tx.send(Update::Failed(format!("{} · {e}", song.title)));
@@ -201,7 +266,7 @@ fn play(
                 return;
             }
             if sink.empty() {
-                i += 1;
+                order.step(1, true);
                 continue 'tracks;
             }
             if tx
@@ -223,7 +288,18 @@ fn play(
                     }
                 }
                 Ok(Request::Step(delta)) => {
-                    i = i.saturating_add_signed(delta);
+                    order.step(delta, false);
+                    continue 'tracks;
+                }
+                Ok(Request::Shuffle(enabled)) => {
+                    order.shuffle(enabled);
+                    if publish(&order).is_err() {
+                        return;
+                    }
+                }
+                Ok(Request::Repeat(mode)) => order.repeat = mode,
+                Ok(Request::Jump(slot)) if slot < list.len() => {
+                    order.slot = slot;
                     continue 'tracks;
                 }
                 Ok(Request::Seek(ms)) => {
@@ -247,6 +323,11 @@ pub struct Library {
     pub query: String,
     pub errors: usize,
     pub current: Option<Arc<Song>>,
+    pub queue: Songs,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
+    pub tap: Option<Arc<crate::vis::AudioTap>>,
     pub position: u32,
     pub paused: bool,
     pub volume: u8,
@@ -324,6 +405,8 @@ impl Library {
         self.send(Request::Stop);
         self.player = None;
         self.current = None;
+        self.queue.clear();
+        self.lyrics = Loadable::NotLoaded;
         self.position = 0;
         self.paused = false;
     }
@@ -347,7 +430,20 @@ impl Library {
             settings.audio_buffer_ms,
         );
         self.player = Some(Player { tx, rx });
-        thread::spawn(move || play(list, i, volume, device, buffer, input, output));
+        let mut order = Order::new(list.len(), i, self.repeat);
+        if self.shuffle {
+            order.shuffle(true);
+        }
+        self.lyrics = Loadable::Loading;
+        let playback = Playback {
+            list,
+            order,
+            volume,
+            device,
+            buffer,
+            tap: self.tap.clone(),
+        };
+        thread::spawn(move || play(playback, input, output));
     }
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<String> {
         if self.scan_rx.is_some() || self.pick_rx.is_some() || self.player.is_some() {
@@ -373,6 +469,8 @@ impl Library {
         }
         while let Some(p) = &self.player {
             match p.rx.try_recv() {
+                Ok(Update::Queue(songs)) => self.queue = songs,
+                Ok(Update::Track(words)) => self.lyrics = Loadable::Loaded(words),
                 Ok(Update::Progress(song, ms, paused)) => {
                     self.current = Some(song);
                     self.position = ms;
@@ -397,5 +495,28 @@ impl Library {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shuffle_keeps_track_and_repeat_wraps() {
+        let mut order = Order::new(4, 2, RepeatMode::Off);
+        order.shuffle(true);
+        assert_eq!(order.indices[order.slot], 2);
+        order.shuffle(false);
+        assert_eq!(order.slot, 2);
+        order.repeat = RepeatMode::Track;
+        order.step(1, true);
+        assert_eq!(order.slot, 2);
+        order.step(1, false);
+        assert_eq!(order.slot, 3);
+        order.repeat = RepeatMode::Context;
+        order.step(1, true);
+        assert_eq!(order.slot, 0);
+        order.step(-1, false);
+        assert_eq!(order.slot, 3);
     }
 }

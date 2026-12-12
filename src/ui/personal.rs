@@ -1,8 +1,8 @@
-//! Local library and bottom transport, using the active Spotifast palette.
+//! Local library and queue, using the active Spotifast palette.
 use crate::{
     app::App,
     i18n::Locale,
-    model::{Action, Page},
+    model::Action,
     personal::{Request, Song},
     theme::{self, Icon},
 };
@@ -138,6 +138,19 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(8.);
     ui.horizontal_wrapped(|ui| {
+        if app.personal.current.is_some()
+            && theme::icon_button(
+                ui,
+                Icon::X,
+                18.,
+                p.secondary,
+                p.text,
+                tr("Revenir à Spotify", "Return to Spotify"),
+            )
+            .clicked()
+        {
+            app.actions.push(Action::Personal(Request::Stop));
+        }
         if !app.personal.shown.is_empty()
             && theme::pill_button(ui, &p, tr("Lire", "Play"), true).clicked()
         {
@@ -210,6 +223,16 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let mut info = row;
         info.min.x += 37.;
         info.max.x -= 68.;
+        if app.settings.personal_favorites.contains(&song.media_id()) {
+            info.max.x -= 24.;
+            theme::paint_icon(
+                ui,
+                Icon::HeartFilled,
+                Rect::from_center_size(row.right_center() - vec2(76., 0.), vec2(15., 15.)),
+                15.,
+                p.accent,
+            );
+        }
         metadata(ui, app, song, info, active);
         if song.ms > 0 {
             ui.painter().text(
@@ -231,88 +254,25 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-pub fn bar(app: &mut App, ui: &mut Ui) {
-    let Some(song) = app.personal.current.clone() else {
-        return;
-    };
-    let p = app.palette;
-    let fr = app.locale == Locale::French;
-    let tr = |a: &'static str, b: &'static str| if fr { a } else { b };
-    let width = ui.available_width();
-    ui.add_space(6.);
-    ui.horizontal(|ui| {
-        let (info, click) =
-            ui.allocate_exact_size(vec2((width * 0.36).min(390.), 46.), Sense::click());
-        metadata(ui, app, &song, info, true);
-        if click.clicked() {
-            app.actions.push(Action::Open(Page::LocalMusic));
+pub fn queue(app: &mut App, ui: &mut Ui) {
+    ui.label(RichText::new(title(app.locale)).strong());
+    for (i, song) in app.personal.queue.iter().enumerate() {
+        let active = app
+            .personal
+            .current
+            .as_ref()
+            .is_some_and(|s| s.path == song.path);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+        if ui.is_rect_visible(rect) {
+            metadata(ui, app, song, rect, active);
         }
-        let paused = app.personal.paused;
-        for (icon, text, action) in [
-            (
-                Icon::SkipBackFilled,
-                tr("Précédent", "Previous"),
-                Action::Previous,
-            ),
-            (
-                if paused {
-                    Icon::PlayFilled
-                } else {
-                    Icon::PauseFilled
-                },
-                if paused { tr("Lire", "Play") } else { "Pause" },
-                Action::TogglePlay,
-            ),
-            (Icon::SkipForwardFilled, tr("Suivant", "Next"), Action::Next),
-            (
-                Icon::X,
-                tr("Arrêter et revenir à Spotify", "Stop and return to Spotify"),
-                Action::Personal(Request::Stop),
-            ),
-        ] {
-            if theme::icon_button(ui, icon, 18., p.text, p.accent, text).clicked() {
-                app.actions.push(action);
-            }
+        if response.clicked() {
+            app.actions.push(Action::Personal(if active {
+                Request::Toggle
+            } else {
+                Request::Jump(i)
+            }));
         }
-        if ui.available_width() > 145. {
-            if theme::icon_button(
-                ui,
-                if app.personal.volume == 0 {
-                    Icon::VolumeX
-                } else {
-                    Icon::Volume2
-                },
-                16.,
-                p.secondary,
-                p.text,
-                tr("Couper ou rétablir le son", "Mute or unmute"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ToggleMute);
-            }
-            let mut v = app.personal.volume;
-            ui.spacing_mut().slider_width = 90.;
-            if ui
-                .add(egui::Slider::new(&mut v, 0..=100).show_value(false))
-                .changed()
-            {
-                app.actions.push(Action::Personal(Request::Volume(v)));
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        let mut pos = app.personal.position;
-        ui.label(duration(pos));
-        if song.ms > 0 {
-            ui.spacing_mut().slider_width = (ui.available_width() - 62.).max(40.);
-            if ui
-                .add(egui::Slider::new(&mut pos, 0..=song.ms).show_value(false))
-                .changed()
-            {
-                app.actions.push(Action::Seek(pos));
-            }
-            ui.label(duration(song.ms));
-        }
-    });
+    }
 }

@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[track_caller]
 fn wait(lib: &mut Library, ready: impl Fn(&Library) -> bool) {
     let ctx = egui::Context::default();
     let start = Instant::now();
@@ -18,7 +19,7 @@ fn wait(lib: &mut Library, ready: impl Fn(&Library) -> bool) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(120),
+            start.elapsed() < Duration::from_secs(if lib.scanning() { 120 } else { 10 }),
             "timeout at {} ms",
             lib.position
         );
@@ -68,6 +69,7 @@ fn folders_filter_and_navigation() {
 #[ignore = "uses the system audio device with a silent WAV"]
 fn local_transport() {
     let (mut lib, root) = fixture("transport");
+    lib.tap = Some(spotifast::vis::AudioTap::new());
     lib.start(0, &Settings::default());
     wait(&mut lib, |l| l.position > 150);
     lib.send(Request::Toggle);
@@ -76,6 +78,19 @@ fn local_transport() {
     wait(&mut lib, |l| l.position >= 1900);
     lib.send(Request::Toggle);
     wait(&mut lib, |l| l.position > 2200 && !l.paused);
+    lib.send(Request::Step(1));
+    wait(&mut lib, |l| {
+        l.current.as_ref().is_some_and(|s| s.title == "Été")
+    });
+    lib.send(Request::Shuffle(true));
+    wait(&mut lib, |l| {
+        l.queue.first().is_some_and(|s| s.title == "Été")
+    });
+    lib.send(Request::Jump(1));
+    wait(&mut lib, |l| {
+        l.current.as_ref().is_some_and(|s| s.title != "Été")
+    });
+    lib.send(Request::Repeat(spotifast::player::RepeatMode::Context));
     lib.send(Request::Step(1));
     wait(&mut lib, |l| {
         l.current.as_ref().is_some_and(|s| s.title == "Été")

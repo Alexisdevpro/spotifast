@@ -16,7 +16,7 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(8.0);
     // The queue refreshes on track changes, additions, and while visible.
-    let offer_save = !app.queue_playlist_uris().is_empty();
+    let offer_save = app.personal.current.is_none() && !app.queue_playlist_uris().is_empty();
     ui.horizontal(|ui| {
         theme::text(
             ui,
@@ -64,7 +64,9 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         // Measure buttons first and give the remaining width to the chips.
         // Without `shrink_left`, wrapped chips can overlap the close button.
         let tab = app.queue_tab;
-        let offer_save = tab == QueueTab::Queue && !app.queue_playlist_uris().is_empty();
+        let offer_save = tab == QueueTab::Queue
+            && app.personal.current.is_none()
+            && !app.queue_playlist_uris().is_empty();
         let mut picked = None;
         let mut close = false;
         let mut save = false;
@@ -211,7 +213,9 @@ pub fn fullscreen_column(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     let tab = app.queue_tab;
-    let offer_save = tab == QueueTab::Queue && !app.queue_playlist_uris().is_empty();
+    let offer_save = tab == QueueTab::Queue
+        && app.personal.current.is_none()
+        && !app.queue_playlist_uris().is_empty();
     let mut picked = None;
     let mut close = false;
     let mut save = false;
@@ -337,6 +341,9 @@ fn queue_drop(ui: &egui::Ui, rect: egui::Rect) -> Option<Arc<DragTrack>> {
 const SECTION_GAP: f32 = 14.0;
 
 fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
+    if app.personal.current.is_some() {
+        return super::personal::queue(app, ui);
+    }
     let palette = app.palette;
     // Neither the Web API nor librespot can reorder or insert into a live
     // remote queue, so without local playback active every drop just

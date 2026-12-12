@@ -192,6 +192,12 @@ fn stand_in(
     now: f64,
 ) -> Option<std::sync::Arc<str>> {
     let shown = shown?;
+    // A personal file can have no artwork. Never borrow another track's cover.
+    if url?.starts_with(crate::local_tags::ART_SCHEME)
+        || shown.url.starts_with(crate::local_tags::ART_SCHEME)
+    {
+        return None;
+    }
     (url.is_some_and(|url| *shown.url != *url) && now - shown.seen < PLAYING_COVER_HOLD)
         .then(|| std::sync::Arc::clone(&shown.url))
 }
