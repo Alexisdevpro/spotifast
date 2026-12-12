@@ -171,23 +171,26 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
     if !editing_text
         && app.dialog.is_none()
         && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::B))
-        && let Some(now) = app.now_playing().filter(|now| !now.is_episode)
     {
-        actions.push(Action::ToggleSaved(now.uri));
+        if app.personal.current.is_some() {
+            actions.push(Action::Personal(crate::personal::Request::Favorite));
+        } else if let Some(now) = app.now_playing().filter(|now| !now.is_episode) {
+            actions.push(Action::ToggleSaved(now.uri));
+        }
     }
     // Resolve the "open current artist/album" placeholders.
     for action in actions {
         match action {
             Action::OpenUri(kind) if kind == "artist" => {
                 if let Some(id) = app
-                    .now_playing()
+                    .display_now_playing()
                     .and_then(|now| now.artists.first().and_then(|artist| artist.id.clone()))
                 {
                     app.actions.push(Action::Open(Page::Artist(id)));
                 }
             }
             Action::OpenUri(kind) if kind == "album" => {
-                if let Some(now) = app.now_playing() {
+                if let Some(now) = app.display_now_playing() {
                     if let Some(id) = now.album_id {
                         app.actions.push(Action::Open(Page::Album(id)));
                     } else if let Some(id) = now.show_id {

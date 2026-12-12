@@ -108,6 +108,7 @@ fn episode_retained_bytes(episode: &Episode) -> usize {
 /// Every screen the central panel can show.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
+    LocalMusic,
     Home,
     TopSongs,
     /// The songs of the latest releases from followed artists.
@@ -132,6 +133,7 @@ pub enum Page {
 impl Page {
     pub fn encode(&self) -> String {
         match self {
+            Page::LocalMusic => "local-music".into(),
             Page::Home => "home".into(),
             Page::TopSongs => "top-songs".into(),
             Page::NewReleases => "new-releases".into(),
@@ -153,6 +155,7 @@ impl Page {
 
     pub fn decode(text: &str) -> Option<Self> {
         Some(match text {
+            "local-music" => Page::LocalMusic,
             "home" => Page::Home,
             "top-songs" => Page::TopSongs,
             "new-releases" => Page::NewReleases,
@@ -1150,6 +1153,7 @@ pub struct Toast {
 /// Actions emitted while drawing and applied afterward to avoid borrow conflicts.
 #[derive(Clone, Debug)]
 pub enum Action {
+    Personal(crate::personal::Request),
     Open(Page),
     /// Opens the radio of a song shown in a list, after caching the row's
     /// song so the page has its name and cover (#644).

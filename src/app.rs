@@ -875,6 +875,7 @@ pub struct App {
     played_row: Option<PlayedRow>,
     /// The songs found in the local files folder, as the `spotify:local:`
     /// URIs a playlist lists them by; `None` until the folder is read.
+    pub personal: crate::personal::Library,
     pub local_files: Option<(
         std::path::PathBuf,
         std::sync::Arc<HashMap<String, std::path::PathBuf>>,
@@ -1041,7 +1042,7 @@ const RECENTS_PAGE: u32 = 50;
 /// Who the desktop's media controls belong to. Links to Spotify, as
 /// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 fn media_app() -> fastframe_now_playing::App {
-    let mut app = fastframe_now_playing::App::new("spotifast", "Spotifast");
+    let mut app = fastframe_now_playing::App::new("sonora", "Sonora");
     app.uri_schemes = vec!["spotify".into(), "https".into(), "http".into()];
     app
 }
@@ -1194,12 +1195,12 @@ fn tray_config() -> fastframe_tray::Config {
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
         id: "spotifast",
-        title: "Spotifast".into(),
+        title: "Sonora".into(),
         icon: util::app_icon_rgba,
         template_icon: Some(util::tray_template_rgba),
         themed_icon: true,
         menu: vec![
-            MenuItem::action(TRAY_SHOW, "Show or hide Spotifast"),
+            MenuItem::action(TRAY_SHOW, "Show or hide Sonora"),
             MenuItem::action(TRAY_MAIN_WINDOW, "Open main window"),
             MenuItem::Separator,
             MenuItem::action(TRAY_PLAY_PAUSE, play_pause_label(false)),
@@ -1582,6 +1583,7 @@ impl App {
             optimistic_playing: None,
             intent_track: None,
             played_row: None,
+            personal: Default::default(),
             local_files: None,
             shuffle_wanted: session.shuffle_on,
             repeat_wanted: RepeatMode::from_api(&session.repeat),
@@ -2480,6 +2482,55 @@ impl App {
         }))
     }
 
+    /// Presentation only. Spotify commands keep their own playback state.
+    pub fn display_now_playing(&self) -> Option<NowPlaying> {
+        let Some(song) = &self.personal.current else {
+            return self.now_playing();
+        };
+        Some(NowPlaying {
+            local: true,
+            device_name: None,
+            device_kind: None,
+            uri: song.media_id(),
+            id: None,
+            title: song.title.clone(),
+            artists: vec![],
+            subtitle: if song.artist.is_empty() {
+                if song.album.is_empty() {
+                    crate::ui::personal::title(self.locale).to_string()
+                } else {
+                    song.album.clone()
+                }
+            } else {
+                song.artist.clone()
+            },
+            album_name: song.album.clone(),
+            album_id: None,
+            show_id: None,
+            art_url: Some(crate::local_tags::art_url(&song.path)),
+            art_small: None,
+            duration_ms: song.ms,
+            position_ms: self.personal.position,
+            playing: !self.personal.paused,
+            loading: false,
+            shuffle: self.personal.shuffle,
+            repeat: self.personal.repeat,
+            volume_percent: self.personal.volume,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        })
+    }
+
+    pub fn display_lyrics(&self) -> &Loadable<Option<crate::lyrics::Lyrics>> {
+        if self.personal.current.is_some() {
+            &self.personal.lyrics
+        } else {
+            &self.lyrics
+        }
+    }
+
     pub fn now_playing(&self) -> Option<NowPlaying> {
         if let Some(now) = &self.frame_now {
             return Some(now.clone());
@@ -2817,7 +2868,7 @@ impl App {
         if !self.settings.accent_from_art {
             return None;
         }
-        let now = self.now_playing()?;
+        let now = self.display_now_playing()?;
         let url = now.art_small.or(now.art_url)?;
         self.accents.get(&url).copied()
     }
@@ -2827,7 +2878,7 @@ impl App {
         if !self.settings.accent_from_art {
             return None;
         }
-        let now = self.now_playing()?;
+        let now = self.display_now_playing()?;
         let url = now.art_small.or(now.art_url)?;
         self.art_palettes.get(&url).map(Vec::as_slice)
     }
@@ -3865,6 +3916,7 @@ impl App {
                 }
             }
             Page::Search => {}
+            Page::LocalMusic => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -4760,6 +4812,9 @@ impl App {
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
+        if self.personal.current.is_some() {
+            return;
+        }
         let Some(now) = self.now_playing() else {
             return;
         };
@@ -4808,6 +4863,26 @@ impl App {
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
+        let previous_song = self.personal.current.clone();
+        if let Some(folder) = self.personal.poll(ctx) {
+            let folders = &mut self.settings.personal_folders;
+            if !folders.contains(&folder) {
+                folders.push(folder);
+                self.settings_dirty = true;
+                self.personal.scan(folders);
+            }
+        }
+        if previous_song.as_ref().map(|s| &s.path)
+            != self.personal.current.as_ref().map(|s| &s.path)
+        {
+            self.lyrics_following = true;
+            self.seek_preview = None;
+        }
+        if self.settings.accent_from_art
+            && let Some(song) = &self.personal.current
+        {
+            self.tint_for(Some(&crate::local_tags::art_url(&song.path)));
+        }
         self.poll_custom_themes(ctx);
         self.retry_soloist_when_due(ctx);
         self.apply_soloist_prefs_when_due(ctx);
@@ -5617,7 +5692,7 @@ impl App {
         deck: &crate::skin::wmp::deck::Deck,
     ) {
         use crate::skin::wmp::deck::Command;
-        let playing = self.now_playing().is_some_and(|now| now.playing);
+        let playing = self.transport_playing();
         match command {
             Command::Play if !playing => self.actions.push(Action::TogglePlay),
             Command::Pause if playing => self.actions.push(Action::TogglePlay),
@@ -6144,7 +6219,7 @@ impl App {
         let commands: Vec<ControlCommand> =
             std::mem::take(&mut *queue.lock().unwrap_or_else(|p| p.into_inner()));
         for command in commands {
-            let playing = self.now_playing().is_some_and(|now| now.playing);
+            let playing = self.transport_playing();
             let action = match command {
                 ControlCommand::Show => Some(Action::ShowWindow),
                 ControlCommand::ReloadThemes => Some(Action::ReloadThemes),
@@ -6193,12 +6268,20 @@ impl App {
         }
     }
 
+    fn transport_playing(&self) -> bool {
+        if self.personal.current.is_some() {
+            !self.personal.paused
+        } else {
+            self.now_playing().is_some_and(|now| now.playing)
+        }
+    }
+
     fn handle_media_commands(&mut self) {
         let Some(commands) = self.media_controls.as_ref().map(MediaControls::commands) else {
             return;
         };
         for command in commands {
-            let playing = self.now_playing().is_some_and(|now| now.playing);
+            let playing = self.transport_playing();
             let action = match command {
                 MediaCommand::Play => (!playing).then_some(Action::TogglePlay),
                 MediaCommand::Pause | MediaCommand::Stop => playing.then_some(Action::TogglePlay),
@@ -6206,6 +6289,17 @@ impl App {
                 MediaCommand::Next => Some(Action::Next),
                 MediaCommand::Previous => Some(Action::Previous),
                 MediaCommand::SeekBy(offset) => Some(Action::SeekBy(offset)),
+                MediaCommand::SetPosition { track_id, position }
+                    if self
+                        .personal
+                        .current
+                        .as_ref()
+                        .is_some_and(|s| s.media_id() == track_id) =>
+                {
+                    Some(Action::Seek(
+                        u32::try_from(position.as_millis()).unwrap_or(u32::MAX),
+                    ))
+                }
                 MediaCommand::SetPosition { track_id, position } => self
                     .now_playing()
                     .filter(|now| now.uri == track_id)
@@ -6279,6 +6373,14 @@ impl App {
     }
 
     pub fn thumb_state(&self, dark: bool) -> crate::thumbbar::ThumbState {
+        if self.personal.current.is_some() {
+            return crate::thumbbar::ThumbState {
+                has_track: true,
+                playing: !self.personal.paused,
+                can_control: true,
+                dark,
+            };
+        }
         let now = self.now_playing();
         crate::thumbbar::ThumbState {
             has_track: now.is_some(),
@@ -6353,9 +6455,31 @@ impl App {
             },
         };
         if let Some(controls) = &mut self.media_controls {
+            let state = if let Some(song) = &self.personal.current {
+                MediaState {
+                    playback: if self.personal.paused {
+                        MediaPlayback::Paused
+                    } else {
+                        MediaPlayback::Playing
+                    },
+                    track: Some(MediaTrack {
+                        id: song.media_id(),
+                        title: song.title.clone(),
+                        artists: vec![song.artist.clone()],
+                        album: song.album.clone(),
+                        duration: (song.ms != 0).then_some(Duration::from_millis(song.ms.into())),
+                        ..MediaTrack::default()
+                    }),
+                    position: Duration::from_millis(self.personal.position.into()),
+                    volume: Some(f64::from(self.personal.volume) / 100.0),
+                    ..MediaState::default()
+                }
+            } else {
+                state
+            };
             controls.update(state);
         }
-        let playing = self.now_playing().is_some_and(|now| now.playing);
+        let playing = self.transport_playing();
         if let Some(tray) = &mut self.tray
             && self.tray_playing != playing
         {
@@ -6391,6 +6515,23 @@ impl App {
     /// sound is coming out. They are appended rather than woven in, so a
     /// script written against the older nine fields still reads correctly.
     fn control_snapshot(&self) -> String {
+        if let Some(song) = &self.personal.current {
+            return format!(
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\toff\toff\t\tunknown\t{}",
+                if self.personal.paused {
+                    "paused"
+                } else {
+                    "playing"
+                },
+                clean(&song.title),
+                clean(&song.artist),
+                clean(&song.album),
+                self.personal.position,
+                song.ms,
+                self.personal.volume,
+                clean(&self.settings.device_name)
+            );
+        }
         let Some(now) = self.now_playing() else {
             return crate::single_instance::NOTHING_PLAYING.to_owned();
         };
@@ -6854,6 +6995,7 @@ impl App {
                 }
             }
             Page::Search => {}
+            Page::LocalMusic => self.personal.ensure_loaded(&self.settings.personal_folders),
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -13220,6 +13362,61 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        use crate::personal::Request;
+        if self.personal.current.is_some() {
+            match &action {
+                Action::Personal(Request::Favorite) => {
+                    let id = self.personal.current.as_ref().unwrap().media_id();
+                    if !self.settings.personal_favorites.remove(&id) {
+                        self.settings.personal_favorites.insert(id);
+                    }
+                    self.settings_dirty = true;
+                    return;
+                }
+                Action::ToggleShuffle | Action::SetShuffle(_) => {
+                    self.personal.shuffle = if let Action::SetShuffle(v) = action {
+                        v
+                    } else {
+                        !self.personal.shuffle
+                    };
+                    return self.personal.send(Request::Shuffle(self.personal.shuffle));
+                }
+                Action::CycleRepeat | Action::SetRepeat(_) => {
+                    self.personal.repeat = if let Action::SetRepeat(v) = action {
+                        v
+                    } else {
+                        self.personal.repeat.next()
+                    };
+                    return self.personal.send(Request::Repeat(self.personal.repeat));
+                }
+                Action::TogglePlay => return self.personal.send(Request::Toggle),
+                Action::Previous => return self.personal.send(Request::Step(-1)),
+                Action::Next => return self.personal.send(Request::Step(1)),
+                Action::Seek(ms) => return self.personal.send(Request::Seek(*ms)),
+                Action::SeekBy(ms) => {
+                    return self.personal.send(Request::Seek(
+                        (self.personal.position as i64 + ms).clamp(0, u32::MAX as i64) as u32,
+                    ));
+                }
+                Action::SetVolume(v) | Action::PreviewVolume(v) => return self.personal.volume(*v),
+                Action::VolumeBy(d) => {
+                    return self
+                        .personal
+                        .volume(self.personal.volume.saturating_add_signed(*d));
+                }
+                Action::ToggleMute => return self.personal.mute(),
+                Action::PlayContext { .. }
+                | Action::PlaySearch { .. }
+                | Action::PlaySearchMatch { .. }
+                | Action::PlayEpisode { .. }
+                | Action::PlayUris { .. }
+                | Action::PlayFromRow { .. }
+                | Action::ShufflePlay(_)
+                | Action::Transfer(_)
+                | Action::SignOut => self.personal.stop(),
+                _ => {}
+            }
+        }
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
         let held = self.soloist_recovering()
@@ -13317,6 +13514,32 @@ impl App {
             self.clear_play_pending();
         }
         match action {
+            Action::Personal(request) => match request {
+                Request::Pick => self.personal.pick(),
+                Request::Remove(i) => {
+                    if i < self.settings.personal_folders.len() {
+                        self.settings.personal_folders.remove(i);
+                        self.settings_dirty = true;
+                        self.personal.stop();
+                        self.personal.scan(&self.settings.personal_folders);
+                    }
+                }
+                Request::Refresh => self.personal.scan(&self.settings.personal_folders),
+                Request::Start(i) => {
+                    if self.personal.current.is_none()
+                        && self.now_playing().is_some_and(|n| n.playing)
+                    {
+                        self.toggle_play();
+                    }
+                    self.personal.tap = Some(self.winamp.tap.clone());
+                    self.seek_preview = None;
+                    self.volume_preview = None;
+                    self.personal.start(i, &self.settings);
+                }
+                Request::Stop => self.personal.stop(),
+                Request::Volume(v) => self.personal.volume(v),
+                other => self.personal.send(other),
+            },
             Action::Open(page) => self.open(page),
             Action::OpenSongRadio { uri, track } => self.open_song_radio(&uri, &track),
             Action::PrepareTint(url) => {
@@ -15731,10 +15954,10 @@ impl App {
 
     /// Keeps the current track in the window and taskbar title (#94).
     fn sync_window_title(&mut self, ctx: &egui::Context) {
-        let title = match self.now_playing().filter(|now| now.playing) {
-            Some(now) if now.subtitle.is_empty() => format!("{} - Spotifast", now.title),
-            Some(now) => format!("{} - {}", now.subtitle, now.title),
-            None => "Spotifast".to_string(),
+        let title = match self.display_now_playing().filter(|now| now.playing) {
+            Some(now) if now.subtitle.is_empty() => format!("{} - Sonora", now.title),
+            Some(now) => format!("{} - {} · Sonora", now.subtitle, now.title),
+            None => "Sonora".to_string(),
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

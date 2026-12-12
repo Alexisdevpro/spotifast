@@ -58,7 +58,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         )
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            let now = app.now_playing();
+            let now = app.display_now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
             if visualizer(app, ui, behind, now.as_ref()) {
@@ -460,7 +460,11 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         cover_rect,
         6.0,
     );
-    let song = app.now_playing_item();
+    let song = if app.personal.current.is_some() {
+        None
+    } else {
+        app.now_playing_item()
+    };
     let drag_sense = if song.is_some() {
         Sense::click_and_drag()
     } else {
@@ -487,7 +491,9 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let offer_expand = art_available && !app.settings.art_expanded && app.settings.sidebar_visible;
     let over_expand = offer_expand && ui.rect_contains_pointer(expand_rect);
     if cover_response.clicked() && !over_expand {
-        if let Some(id) = &now.album_id {
+        if app.personal.current.is_some() {
+            app.actions.push(Action::Open(Page::LocalMusic));
+        } else if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
         } else if let Some(id) = &now.show_id {
             app.actions.push(Action::Open(Page::Show(id.clone())));
@@ -536,7 +542,9 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     let title_response = theme::link(&mut text_ui, &now.title, theme::medium(14.0), palette.text)
         .interact(drag_sense);
     if title_response.clicked() {
-        if let Some(id) = &now.album_id {
+        if app.personal.current.is_some() {
+            app.actions.push(Action::Open(Page::LocalMusic));
+        } else if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
         } else if let Some(id) = &now.show_id {
             app.actions.push(Action::Open(Page::Show(id.clone())));
@@ -603,7 +611,12 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     }
 
     if !now.is_episode {
-        let saved = app.is_saved(&now.uri).unwrap_or(false);
+        let personal = app.personal.current.is_some();
+        let saved = if personal {
+            app.settings.personal_favorites.contains(&now.uri)
+        } else {
+            app.is_saved(&now.uri).unwrap_or(false)
+        };
         // A liked heart stays green under the pointer, like shuffle.
         let (icon, color, hover, tooltip) = if saved {
             (
@@ -629,6 +642,19 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 .max_rect(heart_rect)
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
+        if personal {
+            let tip = match (app.locale == crate::i18n::Locale::French, saved) {
+                (true, true) => "Retirer des favoris locaux",
+                (true, false) => "Ajouter aux favoris locaux",
+                (false, true) => "Remove from local favorites",
+                (false, false) => "Add to local favorites",
+            };
+            if theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, tip).clicked() {
+                app.actions
+                    .push(Action::Personal(crate::personal::Request::Favorite));
+            }
+            return;
+        }
         let response = theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, &tooltip);
         let popup_id = egui::Id::unique(LIKED_POPUP_ID);
         let query_id = popup_id.with("query");
@@ -811,7 +837,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 
     let disc = slot(widths[2]);
-    if loading || app.any_play_pending() {
+    if loading || (app.personal.current.is_none() && app.any_play_pending()) {
         let mut cell = centered(ui, disc);
         theme::circle_spinner(
             &mut cell,
@@ -985,7 +1011,8 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     // Some remote devices, such as a phone playing over Bluetooth, refuse
     // volume changes from other apps: show their volume but don't offer to
     // change it.
-    let adjustable = !app.soloist_waiting() && now.is_none_or(|now| now.can_set_volume);
+    let adjustable = (app.personal.current.is_some() || !app.soloist_waiting())
+        && now.is_none_or(|now| now.can_set_volume);
     // The bar's last control, right of the volume, like Spotify's. It gives
     // way before anything else, once Listening activity has; **F** stays.
     let room = ui.max_rect().right() - transport_right;

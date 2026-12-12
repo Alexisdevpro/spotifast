@@ -31,6 +31,10 @@ struct Cli {
     #[arg(long)]
     start_hidden: bool,
 
+    /// Open the personal music folder view on startup.
+    #[arg(long)]
+    local_music: bool,
+
     /// Start with sample data and no Spotify connection (for screenshots).
     #[cfg(feature = "demo")]
     #[arg(long)]
@@ -574,6 +578,8 @@ pub(crate) fn run() -> eframe::Result<()> {
     let link_given = link.is_some();
     if let Some(uri) = link {
         app.open_link(uri);
+    } else if cli.local_music {
+        app.open(spotifast::model::Page::LocalMusic);
     }
     #[cfg(feature = "demo")]
     if demo {
@@ -755,7 +761,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                 screen_asked: None,
             }))
         }));
-        fastframe_graphics::Graphics::new("Spotifast")
+        fastframe_graphics::Graphics::new("Sonora")
             .help(spotifast::window::DOWNLOAD_PAGE)
             .dialog(move |trouble| spotifast::window::no_window_dialog(locale, trouble))
             .run_native(
@@ -897,7 +903,7 @@ fn native_options(
     #[cfg(target_os = "linux")]
     let app_id = desktop_entry();
     #[cfg(not(target_os = "linux"))]
-    let app_id = "spotifast";
+    let app_id = "sonora";
     let icon = if cfg!(target_os = "macos") {
         // macOS takes the dock icon from the bundle's .icns, which is the
         // 1024px drawing with the platform's rounding. Setting a window
@@ -907,7 +913,7 @@ fn native_options(
         app_icon()
     };
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Spotifast")
+        .with_title("Sonora")
         .with_app_id(app_id)
         .with_taskbar(true)
         .with_icon(icon);
@@ -1062,7 +1068,7 @@ mod native_window_tests {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            assert_eq!(main.viewport.app_id.as_deref(), Some("spotifast"));
+            assert_eq!(main.viewport.app_id.as_deref(), Some("sonora"));
             assert_eq!(mini.viewport.app_id, main.viewport.app_id);
             assert_eq!(main.persistence_path, None);
         }

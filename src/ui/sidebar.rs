@@ -625,7 +625,7 @@ fn paint_grid_art_mask(app: &App, ui: &egui::Ui, rect: Rect) {
 fn has_expanded_art(app: &App) -> bool {
     app.settings.art_expanded
         && app
-            .now_playing()
+            .display_now_playing()
             .is_some_and(|now| now.art_url.is_some() || now.art_small.is_some())
 }
 
@@ -637,7 +637,7 @@ fn expanded_art_side(ui: &egui::Ui) -> f32 {
 }
 
 fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
-    let Some(now) = app.now_playing() else {
+    let Some(now) = app.display_now_playing() else {
         return;
     };
     let Some(url) = now.art_url.clone().or_else(|| now.art_small.clone()) else {
@@ -1046,6 +1046,17 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     .clicked()
     {
         app.actions.push(Action::FocusSearch);
+    }
+    if nav_row(
+        ui,
+        &palette,
+        Icon::Music,
+        super::personal::title(locale),
+        page == Page::LocalMusic,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Open(Page::LocalMusic));
     }
     ui.add_space(10.0);
     ui.painter().hline(
